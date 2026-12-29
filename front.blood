@@ -1,0 +1,105 @@
+namespace mdtide
+
+/// Front matter split off the top of a Markdown document.
+pub struct Front {
+    pub body: str
+    pub title: Option<str>
+    pub meta: Vec<(str, str)>
+    pub lines: u64
+}
+
+pub struct FrontError {
+    pub line: u64
+    pub col: u64
+    pub msg: str
+}
+
+fn line_is(line: str, marker: str) -> bool {
+    let l = line.trim_end()
+    l == marker
+}
+
+/// Splits YAML (`---`) or TOML (`+++`) front matter from `text`.
+pub fn split_front(text: str) -> Front fails { FrontError } {
+    let lines = text.split("\n")
+    if lines.len() == 0 { return Front { body: text.clone(), title: .None, meta: [], lines: 0 } }
+    let first = lines[0].trim_end()
+    let marker = if first == "---" { "---" } else if first == "+++" { "+++" } else { return Front { body: text.clone(), title: .None, meta: [], lines: 0 } }
+    let end = 0
+    let found = false
+    for i in 1..lines.len() {
+        if line_is(lines[i], marker) || (marker == "---" && line_is(lines[i], "...")) {
+            end = i
+            found = true
+            break
+        }
+    }
+    if !found {
+        // an opening marker without a close is treated as content (a thematic break)
+        return Front { body: text.clone(), title: .None, meta: [], lines: 0 }
+    }
+    let fm = std.text.join(lines.slice(1, end), "\n")
+    let body = if end + 1 < lines.len() { std.text.join(lines.slice(end + 1, lines.len()), "\n") } else { "" }
+    let meta: Vec<(str, str)> = []
+    if marker == "+++" {
+        let doc = try { toml.parse(fm)? } catch { e => { fail FrontError { line: e.line + 1, col: e.col, msg: "invalid TOML front matter: ${e.msg}" } } }
+        match doc {
+            .Table { entries } => {
+                for e in entries { meta.push((e.key.clone(), toml_scalar(e.value))) }
+            },
+            _ => {},
+        }
+    } else {
+        let doc = try { yaml.Doc.parse(fm)? } catch { e => { fail FrontError { line: e.line + 1, col: e.col, msg: "invalid YAML front matter: ${e.msg}" } } }
+        if doc.doc_count() > 0 {
+            if doc.doc_root(0) is .Some(root) {
+                if doc.kind(root) == .Map {
+                    let cur = doc.first_child(root)
+                    while cur is .Some(k) {
+                        let key = doc.as_str(k) ?? ""
+                        let v = doc.next_sibling(k)
+                        let val = if v is .Some(vv) { yaml_scalar(doc, vv) } else { "" }
+                        meta.push((key, val))
+                        cur = if v is .Some(vv) { doc.next_sibling(vv) } else { .None }
+                    }
+                }
+            }
+        }
+    }
+    let title: Option<str> = .None
+    for (k, v) in meta {
+        if k == "title" && title is .None { title = .Some(v.clone()) }
+    }
+    Front { body: body, title: title, meta: meta, lines: end + 1 }
+}
+
+fn toml_scalar(v: toml.Value) -> str {
+    match v {
+        .Str { v: s } => s.clone(),
+        .Int { v: n } => "${n}",
+        .Float { v: f } => "${f}",
+        .Bool { v: b } => if b { "true" } else { "false" },
+        .DateTime { raw, .. } => raw.clone(),
+        .Array { items } => {
+            let parts: Vec<str> = []
+            for it in items { parts.push(toml_scalar(it)) }
+            std.text.join(parts, ", ")
+        },
+        .Table { .. } => "{...}",
+    }
+}
+
+fn yaml_scalar(doc: yaml.Doc, id: yaml.NodeId) -> str {
+    match doc.kind(id) {
+        .Scalar => doc.as_str(id) ?? "",
+        .Seq => {
+            let parts: Vec<str> = []
+            let n = doc.child_count(id)
+            for i in 0..n {
+                if doc.at(id, i) is .Some(c) { parts.push(yaml_scalar(doc, c)) }
+            }
+            std.text.join(parts, ", ")
+        },
+        _ => "",
+    }
+}

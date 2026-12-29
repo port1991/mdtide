@@ -1,0 +1,6 @@
+Package {
+    name: "mdtide"
+    version: "0.1.0"
+    entry: "mdtide.main"
+    deps: [Dep { name: "md", source: .Blood }, Dep { name: "toml", source: .Blood }, Dep { name: "yaml", source: .Blood }]
+}

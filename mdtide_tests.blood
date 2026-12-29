@@ -1,0 +1,114 @@
+namespace mdtide
+
+test "leaves documents without front matter alone" {
+    let f = split_front("# Title\n\ntext\n")?
+    assert f.body == "# Title\n\ntext\n"
+    assert f.title is .None
+    assert f.lines == 0
+}
+
+test "reads YAML front matter" {
+    let f = split_front("---\ntitle: My Post\ntags:\n  - a\n  - b\n---\n# Body\n")?
+    assert f.title == .Some("My Post")
+    assert f.body == "# Body\n"
+    assert f.meta.len() == 2
+    assert f.meta[1].0 == "tags" && f.meta[1].1 == "a, b"
+}
+
+test "reads TOML front matter" {
+    let f = split_front("+++\ntitle = \"Toml Post\"\ndraft = false\n+++\ntext")?
+    assert f.title == .Some("Toml Post")
+    assert f.body == "text"
+    assert f.meta[1].1 == "false"
+}
+
+test "an unclosed marker is content" {
+    let f = split_front("---\nnot front matter\n")?
+    assert f.body == "---\nnot front matter\n"
+}
+
+test "reports invalid front matter with a line number" {
+    let bad = try { split_front("---\ntitle: [oops\n---\nx\n")?; false } catch { FrontError { line, .. } => line == 2 }
+    assert bad
+    let bad2 = try { split_front("+++\ntitle = \n+++\n")?; false } catch { FrontError { line, .. } => line == 2 }
+    assert bad2
+}
+
+test "collects headings with ids and skips code blocks" {
+    let html = md.to_html_with("# One\n\n## Two *b*\n\n```\n# not\n```\n\n## Two b\n", md.Options { heading_ids: true, ..md.Options.gfm() })
+    let hs = headings(html)
+    assert hs.len() == 3
+    assert hs[0].id == "one" && hs[0].level == 1 && hs[0].text == "One"
+    assert hs[1].text == "Two b"
+    assert hs[2].id == "two-b-1"
+}
+
+test "builds a nested table of contents" {
+    let hs: Vec<Heading> = [Heading { level: 1, id: "a", text: "A" }, Heading { level: 2, id: "b", text: "B" }, Heading { level: 3, id: "c", text: "C & D" }, Heading { level: 2, id: "d", text: "D" }, Heading { level: 4, id: "e", text: "E" }]
+    let toc = toc_html(hs, 3)
+    assert toc == "<nav class=\"toc\" aria-label=\"Table of contents\">\n<p class=\"toc-title\">Contents</p>\n<ul>\n<li><a href=\"#a\">A</a>\n<ul>\n<li><a href=\"#b\">B</a>\n<ul>\n<li><a href=\"#c\">C &amp; D</a></li>\n</ul>\n</li>\n<li><a href=\"#d\">D</a></li>\n</ul>\n</li>\n</ul>\n</nav>\n"
+}
+
+test "toc depth limits headings" {
+    let hs: Vec<Heading> = [Heading { level: 2, id: "b", text: "B" }, Heading { level: 3, id: "c", text: "C" }]
+    let toc = toc_html(hs, 2)
+    assert toc.contains("#b") && !toc.contains("#c")
+    let none: Vec<Heading> = []
+    assert toc_html(none, 3) == ""
+}
+
+test "standalone page has title, style and metadata" {
+    let html = render("---\ntitle: Page Title\nauthor: someone\n---\n# Heading\n\nHi\n", RenderOptions { toc: true, ..RenderOptions {} }, DEFAULT_CSS, "fallback")?
+    assert html.starts_with("<!DOCTYPE html>")
+    assert html.contains("<title>Page Title</title>")
+    assert html.contains("<style>")
+    assert html.contains("<strong>author:</strong> someone")
+    assert html.contains("<nav class=\"toc\"")
+    assert html.contains("<h1 id=\"heading\">Heading</h1>")
+}
+
+test "title falls back to the first heading, then the file name" {
+    let a = render("# From Heading\n", RenderOptions {}, DEFAULT_CSS, "file")?
+    assert a.contains("<title>From Heading</title>")
+    let b = render("just text\n", RenderOptions {}, DEFAULT_CSS, "file")?
+    assert b.contains("<title>file</title>")
+}
+
+test "fragment mode omits the page wrapper" {
+    let html = render("# Hi\n", RenderOptions { standalone: false, ..RenderOptions {} }, DEFAULT_CSS, "x")?
+    assert html == "<h1 id=\"hi\">Hi</h1>\n"
+}
+
+test "escapes the title" {
+    let html = render("---\ntitle: \"<b>&\"\n---\ntext\n", RenderOptions {}, DEFAULT_CSS, "x")?
+    assert html.contains("<title>&lt;b&gt;&amp;</title>")
+}
+
+test "GFM tables and task lists render" {
+    let html = render("| a |\n|---|\n| 1 |\n\n- [x] done\n", RenderOptions { standalone: false, ..RenderOptions {} }, DEFAULT_CSS, "x")?
+    assert html.contains("<table>")
+    assert html.contains("checkbox")
+}
+
+test "raw HTML is escaped by default" {
+    let html = render("<script>alert(1)</script>\n", RenderOptions { standalone: false, ..RenderOptions {} }, DEFAULT_CSS, "x")?
+    assert !html.contains("<script>")
+}
+
+test "parses options" {
+    let args: Vec<str> = ["--toc", "--toc-depth", "2", "--fragment", "-o", "out.html", "in.md"]
+    let c = parse_args(args)?
+    assert c.opts.toc && c.opts.toc_depth == 2 && !c.opts.standalone
+    assert c.output == .Some("out.html")
+    assert c.inputs.len() == 1
+    let bad: Vec<str> = ["--toc-depth", "9"]
+    assert (try { parse_args(bad)?; false } catch { Fault { .. } => true })
+    let unk: Vec<str> = ["--wat"]
+    assert (try { parse_args(unk)?; false } catch { Fault { code, .. } => code == 2 })
+}
+
+test "stem strips directories and extensions" {
+    assert stem("docs/guide.md") == "guide"
+    assert stem("a.b.markdown") == "a.b"
+    assert stem("plain") == "plain"
+}
