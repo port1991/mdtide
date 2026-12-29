@@ -1,5 +1,7 @@
 # mdtide
 
+[![CI](https://github.com/port1991/mdtide/actions/workflows/ci.yml/badge.svg)](https://github.com/port1991/mdtide/actions/workflows/ci.yml)
+
 Convert Markdown to ready-to-open HTML pages, with front matter, a table of contents, a built-in stylesheet and batch conversion.
 
 mdtide is an independent project by zatoshi.dev, built with the Blood programming language. It is not affiliated with or endorsed by the Blood project.
